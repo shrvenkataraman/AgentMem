@@ -13,6 +13,24 @@ func GetCursor(db *sql.DB, store, key string) (string, bool) {
 	return c, true
 }
 
+// CursorsByStore returns every cursor row of store as a map from key to cursor value.
+func CursorsByStore(db *sql.DB, store string) (map[string]string, error) {
+	res := map[string]string{}
+	rows, err := db.Query("SELECT key, cursor FROM cursors WHERE store=?", store)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		res[k] = v
+	}
+	return res, rows.Err()
+}
+
 // SetCursor upserts the cursor row for (store, key).
 func SetCursor(db *sql.DB, store, key, cursor string) error {
 	_, err := db.Exec(`INSERT INTO cursors(store,key,cursor) VALUES(?,?,?)
