@@ -72,15 +72,27 @@ func parseCursor(s string) (int64, int) {
 // offset is treated as truncated and re-read from the start. It returns the number of newly
 // inserted chunks and the number of skipped lines.
 func IngestJSONL(db *sql.DB, storeName, path string) (inserted, skipped int, err error) {
+	c, ok := store.GetCursor(db, storeName, path)
+	return ingestJSONL(db, storeName, path, c, ok)
+}
+
+// ingestJSONL is IngestJSONL with the cursor preloaded from a store.CursorsByStore map,
+// so an unchanged file costs one stat and no database query.
+func ingestJSONL(db *sql.DB, storeName, path, cur string, hasCursor bool) (inserted, skipped int, err error) {
 	offset, nextLine := int64(0), 1
-	if c, ok := store.GetCursor(db, storeName, path); ok {
-		offset, nextLine = parseCursor(c)
+	if hasCursor {
+		offset, nextLine = parseCursor(cur)
 	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		return 0, 0, err
 	}
-	if fi.Size() < offset {
+	if hasCursor && fi.Size() == offset {
+		// Unchanged file: no new line, no message, same cursor. Do nothing.
+		return 0, 0, nil
+	}
+	truncated := fi.Size() < offset
+	if truncated {
 		offset, nextLine = 0, 1
 	}
 	lines, newOff, err := ReadLines(path, offset, nextLine)
@@ -99,12 +111,12 @@ func IngestJSONL(db *sql.DB, storeName, path string) (inserted, skipped int, err
 	case "pi":
 		p := &PiParser{Path: path}
 		if offset > 0 {
-			first, _, err := ReadLines(path, 0, 1)
+			first, err := ReadFirstLine(path)
 			if err != nil {
 				return 0, 0, err
 			}
 			if len(first) > 0 {
-				p.ParseLine(first[0])
+				p.ParseLine(Line{No: 1, Data: first})
 			}
 		}
 		for _, l := range lines {
@@ -114,6 +126,12 @@ func IngestJSONL(db *sql.DB, storeName, path string) (inserted, skipped int, err
 		}
 	default:
 		return 0, 0, fmt.Errorf("unknown store %q", storeName)
+	}
+
+	if len(lines) == 0 && newOff == offset && !truncated {
+		// Empty file or torn final line: nothing complete to store, no database write. A
+		// truncated file must still reset its cursor, or lines written later are missed.
+		return 0, 0, nil
 	}
 
 	known := LoadKnown(db, path)

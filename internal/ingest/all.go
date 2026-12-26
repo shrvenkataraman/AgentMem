@@ -27,6 +27,10 @@ func walkRoot(db *sql.DB, storeName, root string, r *Result) error {
 		}
 		return err
 	}
+	cursors, err := store.CursorsByStore(db, storeName)
+	if err != nil {
+		return err
+	}
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -34,7 +38,8 @@ func walkRoot(db *sql.DB, storeName, root string, r *Result) error {
 		if d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
 		}
-		ins, sk, err := IngestJSONL(db, storeName, path)
+		cur, hasCursor := cursors[path]
+		ins, sk, err := ingestJSONL(db, storeName, path, cur, hasCursor)
 		if err != nil {
 			return err
 		}
@@ -70,6 +75,10 @@ func IngestAll(db *sql.DB) (Result, error) {
 		msgs, maxID, err := ParseHermes(dbf, after)
 		if err != nil {
 			return r, err
+		}
+		if len(msgs) == 0 && maxID <= after {
+			// Nothing new: no database write.
+			return r, nil
 		}
 		known := LoadKnown(db, dbf)
 		ins, err := store.Upsert(db, Process(msgs, known))
